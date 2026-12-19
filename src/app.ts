@@ -3,6 +3,11 @@ import cors from "cors";
 import { env } from "./config/env.js";
 import { verifyJWT } from "./middlewares/auth.middleware.js";
 import { errorMiddleware } from "./middlewares/error.middleware.js";
+import uploadRoutes from "./modules/upload/upload.route.js";
+import categoryRoutes from "./modules/category/category.route.js";
+import areaRoutes from "./modules/area/area.route.js";
+import recyclingCenterRoutes from "./modules/recycling-center/recycling-center.route.js";
+import operatorRoutes from "./modules/operator/operator.route.js";
 
 const app = express();
 
@@ -30,6 +35,12 @@ app.get("/api/v1/auth/me", verifyJWT, (req: Request, res: Response) => {
     data: req.user,
   });
 });
+
+app.use("/api/v1/uploads", uploadRoutes);
+app.use("/api/v1/categories", categoryRoutes);
+app.use("/api/v1/areas", areaRoutes);
+app.use("/api/v1/recycling-centers", recyclingCenterRoutes);
+app.use("/api/v1/operators", operatorRoutes);
 
 app.use((_req: Request, res: Response) => {
   res.status(404).json({
