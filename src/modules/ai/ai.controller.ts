@@ -36,7 +36,7 @@ export async function chatWithEcoAssistant(
     const parsed = chatRequestSchema.parse(req.body);
 
     const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
+      model: "gemini-3.5-flash-lite",
       contents: parsed.messages.map((message) => ({
         role: message.role,
         parts: [{ text: message.text }],
