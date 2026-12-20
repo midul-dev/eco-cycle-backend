@@ -66,7 +66,9 @@ export const errorMiddleware: ErrorRequestHandler = (err: unknown, _req, res, _n
     return;
   }
 
-  const message = err instanceof Error ? err.message : "Internal server error";
+  const isProduction = process.env.NODE_ENV === "production";
+  const message =
+    !isProduction && err instanceof Error ? err.message : "Internal server error";
   console.error("Unhandled error:", err);
 
   res.status(500).json({

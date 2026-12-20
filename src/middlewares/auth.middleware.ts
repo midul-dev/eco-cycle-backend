@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import mongoose from "mongoose";
 import { env } from "../config/env.js";
 
 export type UserRole = "CUSTOMER" | "OPERATOR" | "ADMIN";
@@ -65,6 +66,25 @@ export async function verifyJWT(req: Request, res: Response, next: NextFunction)
         data: null,
       });
       return;
+    }
+
+    const db = mongoose.connection.db;
+    if (db) {
+      const userFilter = mongoose.Types.ObjectId.isValid(id)
+        ? { $or: [{ _id: new mongoose.Types.ObjectId(id) }, { id }] }
+        : { id };
+      const dbUser = await db
+        .collection<{ isActive?: boolean }>("user")
+        .findOne(userFilter, { projection: { isActive: 1 } });
+
+      if (dbUser && dbUser.isActive === false) {
+        res.status(403).json({
+          success: false,
+          message: "Forbidden: Account is deactivated",
+          data: null,
+        });
+        return;
+      }
     }
 
     req.user = { id, email, role };

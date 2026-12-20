@@ -11,7 +11,12 @@ const createAreaSchema = z.object({
   isActive: z.boolean().default(true),
 });
 
-const updateAreaSchema = createAreaSchema.partial();
+const updateAreaSchema = z.object({
+  name: z.string().trim().min(2, "Name must be at least 2 characters").optional(),
+  city: z.string().trim().min(2, "City must be at least 2 characters").optional(),
+  description: z.string().trim().optional(),
+  isActive: z.boolean().optional(),
+});
 
 function getParamId(req: Request): string {
   const id = req.params.id;

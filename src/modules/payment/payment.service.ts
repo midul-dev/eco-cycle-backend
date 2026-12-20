@@ -62,6 +62,21 @@ export async function createCheckoutSession(
     throw new AppError("Calculated payment amount is invalid", 400);
   }
 
+  // Expire any previously open PENDING sessions for this request to prevent double payment
+  const openPendingPayments = await Payment.find({
+    requestId: request._id,
+    status: "PENDING",
+  });
+  for (const oldPayment of openPendingPayments) {
+    try {
+      await stripe.checkout.sessions.expire(oldPayment.stripeSessionId);
+    } catch {
+      // Session may already be expired or completed; webhook/verify handles completed state
+    }
+    oldPayment.status = "FAILED";
+    await oldPayment.save();
+  }
+
   const session = await stripe.checkout.sessions.create({
     mode: "payment",
     customer_email: user.email,
@@ -124,6 +139,16 @@ export async function markSessionPaymentPaid(session: Stripe.Checkout.Session) {
     return existingPayment;
   }
 
+  // Prevent a second Stripe session from marking the same request PAID twice
+  const alreadyPaidForRequest = await Payment.findOne({
+    requestId: existingPayment.requestId,
+    status: "PAID",
+    _id: { $ne: existingPayment._id },
+  });
+  if (alreadyPaidForRequest) {
+    return alreadyPaidForRequest;
+  }
+
   const updateSet: Record<string, unknown> = {
     status: "PAID",
     paidAt: new Date(),
@@ -146,7 +171,10 @@ export async function markSessionPaymentPaid(session: Stripe.Checkout.Session) {
   const request = await CollectionRequest.findById(updatedPayment.requestId);
   if (request) {
     request.paymentStatus = "PAID";
-    request.requestStatus = "PAID";
+    // Never regress a COMPLETED request back to PAID
+    if (request.requestStatus === "AWAITING_PAYMENT") {
+      request.requestStatus = "PAID";
+    }
     await request.save();
 
     await createNotification({

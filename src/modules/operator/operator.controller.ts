@@ -139,7 +139,7 @@ export async function createOperator(req: Request, res: Response, next: NextFunc
       throw new AppError(message, signupRes.status >= 400 && signupRes.status < 500 ? signupRes.status : 502);
     }
 
-    await userCollection.updateOne(
+    const updateResult = await userCollection.updateOne(
       { email: parsed.email },
       {
         $set: {
@@ -150,6 +150,10 @@ export async function createOperator(req: Request, res: Response, next: NextFunc
         },
       },
     );
+
+    if (updateResult.matchedCount !== 1) {
+      throw new AppError("Failed to assign OPERATOR role to the created user", 500);
+    }
 
     const created = await userCollection.findOne({ email: parsed.email });
     if (!created) {

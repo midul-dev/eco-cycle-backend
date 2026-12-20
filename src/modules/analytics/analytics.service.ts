@@ -216,7 +216,7 @@ export async function getAdminAnalytics() {
           requests: { $sum: 1 },
         },
       },
-      { $sort: { _id: 1 } },
+      { $sort: { _id: -1 } },
       { $limit: 12 },
     ]),
     Payment.aggregate<MonthlyRevenueRow>([
@@ -227,7 +227,7 @@ export async function getAdminAnalytics() {
           revenue: { $sum: "$amount" },
         },
       },
-      { $sort: { _id: 1 } },
+      { $sort: { _id: -1 } },
       { $limit: 12 },
     ]),
     CollectionRequest.aggregate<CategoryWeightRow>([

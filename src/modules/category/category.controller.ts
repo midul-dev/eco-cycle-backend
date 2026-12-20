@@ -13,7 +13,14 @@ const createCategorySchema = z.object({
   isActive: z.boolean().default(true),
 });
 
-const updateCategorySchema = createCategorySchema.partial();
+const updateCategorySchema = z.object({
+  name: z.string().trim().min(2, "Name must be at least 2 characters").optional(),
+  description: z.string().trim().min(5, "Description must be at least 5 characters").optional(),
+  examples: z.array(z.string().trim().min(1)).optional(),
+  image: z.url("A valid image URL is required").optional(),
+  pricePerKg: z.coerce.number().min(0, "Price per kg must be 0 or greater").optional(),
+  isActive: z.boolean().optional(),
+});
 
 function getParamId(req: Request): string {
   const id = req.params.id;

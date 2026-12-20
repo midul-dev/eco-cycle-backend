@@ -315,6 +315,12 @@ export async function createCollectionRequest(
     throw new AppError("Invalid preferred pickup date", 400);
   }
 
+  // Allow today across all timezones while rejecting genuinely past dates
+  const minAllowedTime = Date.now() - 24 * 60 * 60 * 1000;
+  if (preferredDate.getTime() < minAllowedTime) {
+    throw new AppError("Preferred pickup date cannot be in the past", 400);
+  }
+
   const requestNumber = await generateRequestNumber();
 
   const created = await CollectionRequest.create({
@@ -704,13 +710,18 @@ export async function collectCollectionRequest(
   }
 
   const finalFee = roundCurrency(calculatedFinalFee);
+  if (finalFee <= 0) {
+    throw new AppError(
+      "Collected weights must result in a final fee greater than 0",
+      400,
+    );
+  }
 
   request.finalFee = finalFee;
   request.collectedAt = new Date();
   request.collectionProofImage = input.collectionProofImage?.trim() ?? "";
   request.collectionNotes = input.collectionNotes?.trim() ?? "";
-  // Transition COLLECTED -> AWAITING_PAYMENT; keep paymentStatus separate as UNPAID
-  request.requestStatus = "COLLECTED";
+  // Transition directly into AWAITING_PAYMENT; keep paymentStatus separate as UNPAID
   request.requestStatus = "AWAITING_PAYMENT";
   request.paymentStatus = "UNPAID";
   await request.save();

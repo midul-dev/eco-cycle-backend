@@ -12,7 +12,13 @@ const createCenterSchema = z.object({
   isActive: z.boolean().default(true),
 });
 
-const updateCenterSchema = createCenterSchema.partial();
+const updateCenterSchema = z.object({
+  name: z.string().trim().min(2, "Name must be at least 2 characters").optional(),
+  address: z.string().trim().min(4, "Address must be at least 4 characters").optional(),
+  city: z.string().trim().min(2, "City must be at least 2 characters").optional(),
+  phone: z.string().trim().optional(),
+  isActive: z.boolean().optional(),
+});
 
 function getParamId(req: Request): string {
   const id = req.params.id;
