@@ -11,6 +11,8 @@ import operatorRoutes from "./modules/operator/operator.route.js";
 import profileRoutes from "./modules/profile/profile.route.js";
 import requestRoutes from "./modules/request/request.route.js";
 import notificationRoutes from "./modules/notification/notification.route.js";
+import paymentRoutes from "./modules/payment/payment.route.js";
+import { handleStripeWebhook } from "./modules/payment/payment.controller.js";
 
 const app = express();
 
@@ -19,6 +21,13 @@ app.use(
     origin: env.FRONTEND_URL,
     credentials: true,
   }),
+);
+
+// Stripe webhook MUST receive raw JSON body before express.json()
+app.post(
+  "/api/v1/payments/webhook",
+  express.raw({ type: "application/json" }),
+  handleStripeWebhook,
 );
 
 app.use(express.json());
@@ -47,6 +56,7 @@ app.use("/api/v1/operators", operatorRoutes);
 app.use("/api/v1/profile", profileRoutes);
 app.use("/api/v1/requests", requestRoutes);
 app.use("/api/v1/notifications", notificationRoutes);
+app.use("/api/v1/payments", paymentRoutes);
 
 app.use((_req: Request, res: Response) => {
   res.status(404).json({
