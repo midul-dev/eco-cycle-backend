@@ -10,6 +10,7 @@ import recyclingCenterRoutes from "./modules/recycling-center/recycling-center.r
 import operatorRoutes from "./modules/operator/operator.route.js";
 import profileRoutes from "./modules/profile/profile.route.js";
 import requestRoutes from "./modules/request/request.route.js";
+import notificationRoutes from "./modules/notification/notification.route.js";
 
 const app = express();
 
@@ -45,6 +46,7 @@ app.use("/api/v1/recycling-centers", recyclingCenterRoutes);
 app.use("/api/v1/operators", operatorRoutes);
 app.use("/api/v1/profile", profileRoutes);
 app.use("/api/v1/requests", requestRoutes);
+app.use("/api/v1/notifications", notificationRoutes);
 
 app.use((_req: Request, res: Response) => {
   res.status(404).json({

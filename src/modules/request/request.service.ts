@@ -3,6 +3,7 @@ import type { AuthenticatedUser } from "../../middlewares/auth.middleware.js";
 import { AppError } from "../../middlewares/error.middleware.js";
 import { ServiceArea } from "../area/area.model.js";
 import { WasteCategory } from "../category/category.model.js";
+import { createNotification } from "../notification/notification.controller.js";
 import {
   CollectionRequest,
   type PaymentStatus,
@@ -46,8 +47,36 @@ interface ActiveCategoryRecord {
   isActive: boolean;
 }
 
+interface BetterAuthUserDoc {
+  _id: mongoose.Types.ObjectId | string;
+  id?: string;
+  name: string;
+  email: string;
+  phone?: string | null;
+  role: string;
+  isActive?: boolean;
+}
+
+export interface UserSummary {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+}
+
 const CANCELLABLE_STATUSES = new Set<RequestStatus>([
   "REQUESTED",
+  "APPROVED",
+  "SCHEDULED",
+]);
+
+const REJECTABLE_STATUSES = new Set<RequestStatus>([
+  "REQUESTED",
+  "APPROVED",
+  "SCHEDULED",
+]);
+
+const REASSIGNABLE_STATUSES = new Set<RequestStatus>([
   "APPROVED",
   "SCHEDULED",
 ]);
@@ -60,12 +89,128 @@ function roundCurrency(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-async function generateRequestNumber(): Promise<string> {
+function resolveUserId(doc: BetterAuthUserDoc): string {
+  return typeof doc.id === "string" && doc.id ? doc.id : doc._id.toString();
+}
+
+function toUserSummary(doc: BetterAuthUserDoc): UserSummary {
+  return {
+    id: resolveUserId(doc),
+    name: doc.name,
+    email: doc.email,
+    phone: doc.phone ?? "",
+  };
+}
+
+function getDb() {
   const db = mongoose.connection.db;
   if (!db) {
     throw new AppError("Database connection not ready", 500);
   }
+  return db;
+}
 
+async function findActiveOperator(operatorId: string): Promise<UserSummary> {
+  const db = getDb();
+  const filter: Record<string, unknown> = mongoose.Types.ObjectId.isValid(operatorId)
+    ? {
+        role: "OPERATOR",
+        isActive: true,
+        $or: [{ _id: new mongoose.Types.ObjectId(operatorId) }, { id: operatorId }],
+      }
+    : {
+        role: "OPERATOR",
+        isActive: true,
+        id: operatorId,
+      };
+
+  const operator = await db.collection<BetterAuthUserDoc>("user").findOne(filter);
+  if (!operator) {
+    throw new AppError("Selected operator was not found or is inactive", 400);
+  }
+
+  return toUserSummary(operator);
+}
+
+async function loadUserSummaryMap(ids: string[]): Promise<Map<string, UserSummary>> {
+  const map = new Map<string, UserSummary>();
+  const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+  if (uniqueIds.length === 0) return map;
+
+  const objectIds = uniqueIds
+    .filter((id) => mongoose.Types.ObjectId.isValid(id))
+    .map((id) => new mongoose.Types.ObjectId(id));
+
+  const orConditions: Record<string, unknown>[] = [{ id: { $in: uniqueIds } }];
+  if (objectIds.length > 0) {
+    orConditions.push({ _id: { $in: objectIds } });
+  }
+
+  const db = getDb();
+  const users = await db
+    .collection<BetterAuthUserDoc>("user")
+    .find({ $or: orConditions })
+    .toArray();
+
+  for (const user of users) {
+    const summary = toUserSummary(user);
+    map.set(summary.id, summary);
+    map.set(user._id.toString(), summary);
+  }
+
+  return map;
+}
+
+async function enrichRequestsWithUsers(
+  docs: Array<{ toObject: () => Record<string, unknown> }>,
+) {
+  const plainDocs = docs.map((doc) => doc.toObject());
+  const userIds: string[] = [];
+
+  for (const doc of plainDocs) {
+    if (typeof doc.customerId === "string") userIds.push(doc.customerId);
+    if (typeof doc.operatorId === "string") userIds.push(doc.operatorId);
+  }
+
+  const userMap = await loadUserSummaryMap(userIds);
+
+  return plainDocs.map((doc) => {
+    const customerId = typeof doc.customerId === "string" ? doc.customerId : "";
+    const operatorId = typeof doc.operatorId === "string" ? doc.operatorId : "";
+    return {
+      ...doc,
+      customer: userMap.get(customerId) ?? null,
+      operator: operatorId ? userMap.get(operatorId) ?? null : null,
+    };
+  });
+}
+
+async function notifyAdminsNewRequest(
+  requestNumber: string,
+  requestId: mongoose.Types.ObjectId,
+  customerEmail: string,
+) {
+  const db = getDb();
+  const admins = await db
+    .collection<BetterAuthUserDoc>("user")
+    .find({ role: "ADMIN", isActive: { $ne: false } })
+    .toArray();
+
+  await Promise.all(
+    admins.map((admin) =>
+      createNotification({
+        userId: resolveUserId(admin),
+        title: "New Pickup Request",
+        message: `Request ${requestNumber} was submitted by ${customerEmail}.`,
+        type: "REQUEST",
+        requestId,
+      }),
+    ),
+  );
+}
+
+async function generateRequestNumber(): Promise<string> {
+  const db = getDb();
   const year = new Date().getFullYear();
   const counterId = `requestNumber-${year}`;
 
@@ -79,6 +224,18 @@ async function generateRequestNumber(): Promise<string> {
 
   const seq = counter?.seq ?? 1;
   return `ECO-${year}-${String(seq).padStart(4, "0")}`;
+}
+
+async function loadEnrichedRequestById(id: string) {
+  const request = await CollectionRequest.findById(id).populate(
+    "serviceAreaId",
+    "name city isActive",
+  );
+  if (!request) {
+    throw new AppError("Collection request not found", 404);
+  }
+  const [enriched] = await enrichRequestsWithUsers([request]);
+  return enriched;
 }
 
 export async function createCollectionRequest(
@@ -175,7 +332,9 @@ export async function createCollectionRequest(
     paymentStatus: "UNPAID",
   });
 
-  return CollectionRequest.findById(created._id).populate("serviceAreaId", "name city isActive");
+  await notifyAdminsNewRequest(requestNumber, created._id, user.email);
+
+  return loadEnrichedRequestById(created._id.toString());
 }
 
 export async function listCollectionRequests(
@@ -199,16 +358,36 @@ export async function listCollectionRequests(
   }
 
   if (query.search && query.search.trim()) {
-    filter.requestNumber = {
-      $regex: escapeRegex(query.search.trim()),
-      $options: "i",
-    };
+    const regex = new RegExp(escapeRegex(query.search.trim()), "i");
+
+    if (user.role === "ADMIN") {
+      const db = getDb();
+      const matchingCustomers = await db
+        .collection<BetterAuthUserDoc>("user")
+        .find({ name: regex })
+        .project<Pick<BetterAuthUserDoc, "_id" | "id">>({ _id: 1, id: 1 })
+        .toArray();
+
+      const customerIds = matchingCustomers.flatMap((doc) => {
+        const ids = [doc._id.toString()];
+        if (typeof doc.id === "string" && doc.id) ids.push(doc.id);
+        return ids;
+      });
+
+      const orFilters: Record<string, unknown>[] = [{ requestNumber: regex }];
+      if (customerIds.length > 0) {
+        orFilters.push({ customerId: { $in: Array.from(new Set(customerIds)) } });
+      }
+      filter.$or = orFilters;
+    } else {
+      filter.requestNumber = regex;
+    }
   }
 
   const sortDirection = query.sort === "oldest" ? 1 : -1;
   const skip = (query.page - 1) * query.limit;
 
-  const [items, total] = await Promise.all([
+  const [docs, total] = await Promise.all([
     CollectionRequest.find(filter)
       .populate("serviceAreaId", "name city isActive")
       .sort({ createdAt: sortDirection })
@@ -216,6 +395,8 @@ export async function listCollectionRequests(
       .limit(query.limit),
     CollectionRequest.countDocuments(filter),
   ]);
+
+  const items = await enrichRequestsWithUsers(docs);
 
   return {
     items,
@@ -249,7 +430,8 @@ export async function getCollectionRequestById(user: AuthenticatedUser, id: stri
     throw new AppError("Forbidden: You do not have access to this request", 403);
   }
 
-  return request;
+  const [enriched] = await enrichRequestsWithUsers([request]);
+  return enriched;
 }
 
 export async function cancelCollectionRequest(user: AuthenticatedUser, id: string) {
@@ -277,8 +459,126 @@ export async function cancelCollectionRequest(user: AuthenticatedUser, id: strin
   request.requestStatus = "CANCELLED";
   await request.save();
 
-  return CollectionRequest.findById(request._id).populate(
-    "serviceAreaId",
-    "name city isActive",
-  );
+  return loadEnrichedRequestById(request._id.toString());
+}
+
+export async function approveCollectionRequest(id: string, operatorId: string) {
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    throw new AppError("Invalid request ID", 400);
+  }
+
+  const request = await CollectionRequest.findById(id);
+  if (!request) {
+    throw new AppError("Collection request not found", 404);
+  }
+
+  if (request.requestStatus !== "REQUESTED") {
+    throw new AppError(
+      `Only REQUESTED requests can be approved (current status: ${request.requestStatus})`,
+      400,
+    );
+  }
+
+  const operator = await findActiveOperator(operatorId);
+
+  request.operatorId = operator.id;
+  request.requestStatus = "APPROVED";
+  await request.save();
+
+  await Promise.all([
+    createNotification({
+      userId: request.customerId,
+      title: "Request Approved",
+      message: `Your pickup request ${request.requestNumber} has been approved and assigned to ${operator.name}.`,
+      type: "STATUS",
+      requestId: request._id,
+    }),
+    createNotification({
+      userId: operator.id,
+      title: "New Pickup Assignment",
+      message: `You have been assigned pickup request ${request.requestNumber}.`,
+      type: "REQUEST",
+      requestId: request._id,
+    }),
+  ]);
+
+  return loadEnrichedRequestById(request._id.toString());
+}
+
+export async function rejectCollectionRequest(id: string, rejectionReason: string) {
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    throw new AppError("Invalid request ID", 400);
+  }
+
+  const request = await CollectionRequest.findById(id);
+  if (!request) {
+    throw new AppError("Collection request not found", 404);
+  }
+
+  if (!REJECTABLE_STATUSES.has(request.requestStatus as RequestStatus)) {
+    throw new AppError(
+      `Request cannot be rejected when status is ${request.requestStatus}`,
+      400,
+    );
+  }
+
+  request.rejectionReason = rejectionReason.trim();
+  request.requestStatus = "REJECTED";
+  await request.save();
+
+  await createNotification({
+    userId: request.customerId,
+    title: "Request Rejected",
+    message: `Your pickup request ${request.requestNumber} was rejected. Reason: ${request.rejectionReason}`,
+    type: "STATUS",
+    requestId: request._id,
+  });
+
+  return loadEnrichedRequestById(request._id.toString());
+}
+
+export async function reassignCollectionRequest(id: string, operatorId: string) {
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    throw new AppError("Invalid request ID", 400);
+  }
+
+  const request = await CollectionRequest.findById(id);
+  if (!request) {
+    throw new AppError("Collection request not found", 404);
+  }
+
+  if (!REASSIGNABLE_STATUSES.has(request.requestStatus as RequestStatus)) {
+    throw new AppError(
+      `Operator can only be reassigned when status is APPROVED or SCHEDULED (current: ${request.requestStatus})`,
+      400,
+    );
+  }
+
+  const operator = await findActiveOperator(operatorId);
+
+  if (request.operatorId === operator.id) {
+    throw new AppError("Request is already assigned to this operator", 400);
+  }
+
+  request.operatorId = operator.id;
+  await request.save();
+
+  await Promise.all([
+    createNotification({
+      userId: operator.id,
+      title: "Pickup Request Reassigned",
+      message: `Pickup request ${request.requestNumber} has been assigned to you.`,
+      type: "REQUEST",
+      requestId: request._id,
+    }),
+    createNotification({
+      userId: request.customerId,
+      title: "Operator Updated",
+      message: `A new operator (${operator.name}) has been assigned to your request ${request.requestNumber}.`,
+      type: "STATUS",
+      requestId: request._id,
+    }),
+  ]);
+
+  return loadEnrichedRequestById(request._id.toString());
 }
