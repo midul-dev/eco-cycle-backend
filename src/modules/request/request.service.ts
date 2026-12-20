@@ -582,3 +582,145 @@ export async function reassignCollectionRequest(id: string, operatorId: string) 
 
   return loadEnrichedRequestById(request._id.toString());
 }
+
+export interface ScheduleRequestInput {
+  scheduledDate: string;
+  scheduledTimeSlot: string;
+}
+
+export interface CollectItemInput {
+  categoryId: string;
+  actualWeightKg: number;
+}
+
+export interface CollectRequestInput {
+  items: CollectItemInput[];
+  collectionProofImage?: string;
+  collectionNotes?: string;
+}
+
+export async function scheduleCollectionRequest(
+  user: AuthenticatedUser,
+  id: string,
+  input: ScheduleRequestInput,
+) {
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    throw new AppError("Invalid request ID", 400);
+  }
+
+  const request = await CollectionRequest.findById(id);
+  if (!request) {
+    throw new AppError("Collection request not found", 404);
+  }
+
+  if (request.operatorId !== user.id) {
+    throw new AppError("Forbidden: This request is not assigned to you", 403);
+  }
+
+  if (request.requestStatus !== "APPROVED") {
+    throw new AppError(
+      `Only APPROVED requests can be scheduled (current status: ${request.requestStatus})`,
+      400,
+    );
+  }
+
+  const scheduledDate = new Date(input.scheduledDate);
+  if (Number.isNaN(scheduledDate.getTime())) {
+    throw new AppError("Invalid scheduled date", 400);
+  }
+
+  request.scheduledDate = scheduledDate;
+  request.scheduledTimeSlot = input.scheduledTimeSlot.trim();
+  request.requestStatus = "SCHEDULED";
+  await request.save();
+
+  await createNotification({
+    userId: request.customerId,
+    title: "Pickup Scheduled",
+    message: `Your pickup request ${request.requestNumber} is scheduled for ${scheduledDate.toLocaleDateString()} (${request.scheduledTimeSlot}).`,
+    type: "STATUS",
+    requestId: request._id,
+  });
+
+  return loadEnrichedRequestById(request._id.toString());
+}
+
+export async function collectCollectionRequest(
+  user: AuthenticatedUser,
+  id: string,
+  input: CollectRequestInput,
+) {
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    throw new AppError("Invalid request ID", 400);
+  }
+
+  const request = await CollectionRequest.findById(id);
+  if (!request) {
+    throw new AppError("Collection request not found", 404);
+  }
+
+  if (request.operatorId !== user.id) {
+    throw new AppError("Forbidden: This request is not assigned to you", 403);
+  }
+
+  if (request.requestStatus !== "SCHEDULED") {
+    throw new AppError(
+      `Only SCHEDULED requests can be marked collected (current status: ${request.requestStatus})`,
+      400,
+    );
+  }
+
+  const weightByCategoryId = new Map<string, number>();
+  for (const entry of input.items) {
+    if (weightByCategoryId.has(entry.categoryId)) {
+      throw new AppError("Duplicate categoryId in collection items", 400);
+    }
+    weightByCategoryId.set(entry.categoryId, entry.actualWeightKg);
+  }
+
+  if (weightByCategoryId.size !== request.items.length) {
+    throw new AppError(
+      "Actual weight must be provided for every waste category in the request",
+      400,
+    );
+  }
+
+  let calculatedFinalFee = 0;
+
+  for (const item of request.items) {
+    const categoryId = item.categoryId.toString();
+    const actualWeightKg = weightByCategoryId.get(categoryId);
+
+    if (actualWeightKg === undefined) {
+      throw new AppError(
+        `Missing actual weight for category ${item.categoryName}`,
+        400,
+      );
+    }
+
+    item.actualWeightKg = actualWeightKg;
+    calculatedFinalFee += actualWeightKg * item.unitPrice;
+  }
+
+  const finalFee = roundCurrency(calculatedFinalFee);
+
+  request.finalFee = finalFee;
+  request.collectedAt = new Date();
+  request.collectionProofImage = input.collectionProofImage?.trim() ?? "";
+  request.collectionNotes = input.collectionNotes?.trim() ?? "";
+  // Transition COLLECTED -> AWAITING_PAYMENT; keep paymentStatus separate as UNPAID
+  request.requestStatus = "COLLECTED";
+  request.requestStatus = "AWAITING_PAYMENT";
+  request.paymentStatus = "UNPAID";
+  await request.save();
+
+  await createNotification({
+    userId: request.customerId,
+    title: "Waste Collected — Payment Ready",
+    message: `Request ${request.requestNumber} has been collected and weighed. Final fee: $${finalFee.toFixed(2)}.`,
+    type: "PAYMENT",
+    requestId: request._id,
+  });
+
+  return loadEnrichedRequestById(request._id.toString());
+}

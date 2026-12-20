@@ -5,11 +5,13 @@ import { PAYMENT_STATUSES, REQUEST_STATUSES } from "./request.model.js";
 import {
   approveCollectionRequest,
   cancelCollectionRequest,
+  collectCollectionRequest,
   createCollectionRequest,
   getCollectionRequestById,
   listCollectionRequests,
   reassignCollectionRequest,
   rejectCollectionRequest,
+  scheduleCollectionRequest,
 } from "./request.service.js";
 
 const requestItemSchema = z.object({
@@ -56,6 +58,27 @@ const rejectRequestSchema = z.object({
 
 const reassignRequestSchema = z.object({
   operatorId: z.string().trim().min(1, "Operator is required"),
+});
+
+const scheduleRequestSchema = z.object({
+  scheduledDate: z.string().trim().min(1, "Scheduled date is required"),
+  scheduledTimeSlot: z.string().trim().min(1, "Scheduled time slot is required"),
+});
+
+const collectItemSchema = z.object({
+  categoryId: z.string().trim().min(1, "Category ID is required"),
+  actualWeightKg: z
+    .number()
+    .finite("Enter a valid actual weight")
+    .min(0, "Actual weight must be 0 or greater"),
+});
+
+const collectRequestSchema = z.object({
+  items: z.array(collectItemSchema).min(1, "Provide actual weights for request items"),
+  collectionProofImage: z
+    .union([z.url("Enter a valid proof image URL"), z.literal("")])
+    .optional(),
+  collectionNotes: z.string().trim().max(1000).optional(),
 });
 
 function getParamId(req: Request): string {
@@ -212,6 +235,68 @@ export async function reassignRequest(
     res.status(200).json({
       success: true,
       message: "Operator reassigned successfully",
+      data: updated,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function scheduleRequest(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    if (!req.user) {
+      throw new AppError("Unauthorized", 401);
+    }
+
+    const id = getParamId(req);
+    const parsed = scheduleRequestSchema.parse(req.body);
+    const updated = await scheduleCollectionRequest(req.user, id, parsed);
+
+    res.status(200).json({
+      success: true,
+      message: "Pickup schedule confirmed",
+      data: updated,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function collectRequest(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    if (!req.user) {
+      throw new AppError("Unauthorized", 401);
+    }
+
+    if (req.body && typeof req.body === "object") {
+      if ("finalFee" in req.body || "unitPrice" in req.body) {
+        throw new AppError("Operators cannot set or modify unitPrice or finalFee", 400);
+      }
+      const rawItems = (req.body as { items?: unknown }).items;
+      if (Array.isArray(rawItems)) {
+        for (const entry of rawItems) {
+          if (entry && typeof entry === "object" && ("unitPrice" in entry || "finalFee" in entry)) {
+            throw new AppError("Operators cannot set or modify unitPrice or finalFee", 400);
+          }
+        }
+      }
+    }
+
+    const id = getParamId(req);
+    const parsed = collectRequestSchema.parse(req.body);
+    const updated = await collectCollectionRequest(req.user, id, parsed);
+
+    res.status(200).json({
+      success: true,
+      message: "Collection recorded and final fee calculated",
       data: updated,
     });
   } catch (error) {
