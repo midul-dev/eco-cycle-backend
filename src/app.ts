@@ -8,6 +8,8 @@ import categoryRoutes from "./modules/category/category.route.js";
 import areaRoutes from "./modules/area/area.route.js";
 import recyclingCenterRoutes from "./modules/recycling-center/recycling-center.route.js";
 import operatorRoutes from "./modules/operator/operator.route.js";
+import profileRoutes from "./modules/profile/profile.route.js";
+import requestRoutes from "./modules/request/request.route.js";
 
 const app = express();
 
@@ -41,6 +43,8 @@ app.use("/api/v1/categories", categoryRoutes);
 app.use("/api/v1/areas", areaRoutes);
 app.use("/api/v1/recycling-centers", recyclingCenterRoutes);
 app.use("/api/v1/operators", operatorRoutes);
+app.use("/api/v1/profile", profileRoutes);
+app.use("/api/v1/requests", requestRoutes);
 
 app.use((_req: Request, res: Response) => {
   res.status(404).json({
