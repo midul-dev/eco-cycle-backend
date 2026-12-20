@@ -3,6 +3,7 @@ import type { AuthenticatedUser } from "../../middlewares/auth.middleware.js";
 import { AppError } from "../../middlewares/error.middleware.js";
 import { ServiceArea } from "../area/area.model.js";
 import { WasteCategory } from "../category/category.model.js";
+import { RecyclingCenter } from "../recycling-center/recycling-center.model.js";
 import { createNotification } from "../notification/notification.controller.js";
 import {
   CollectionRequest,
@@ -721,6 +722,158 @@ export async function collectCollectionRequest(
     type: "PAYMENT",
     requestId: request._id,
   });
+
+  return loadEnrichedRequestById(request._id.toString());
+}
+
+export interface RecordRecyclingInput {
+  itemCategoryId: string;
+  recyclableWeightKg: number;
+  nonRecyclableWeightKg: number;
+  recyclingCenterId?: string;
+  processingNotes?: string;
+}
+
+export async function recordItemRecycling(
+  user: AuthenticatedUser,
+  id: string,
+  input: RecordRecyclingInput,
+) {
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    throw new AppError("Invalid request ID", 400);
+  }
+
+  const request = await CollectionRequest.findById(id);
+  if (!request) {
+    throw new AppError("Collection request not found", 404);
+  }
+
+  if (request.operatorId !== user.id) {
+    throw new AppError("Forbidden: This request is not assigned to you", 403);
+  }
+
+  if (request.requestStatus !== "PAID") {
+    throw new AppError(
+      `Recycling can only be recorded when request status is PAID (current: ${request.requestStatus})`,
+      400,
+    );
+  }
+
+  const item = request.items.find(
+    (entry: { categoryId: mongoose.Types.ObjectId }) =>
+      entry.categoryId.toString() === input.itemCategoryId,
+  );
+
+  if (!item) {
+    throw new AppError("Waste item not found in this request", 404);
+  }
+
+  const actualWeightKg = item.actualWeightKg;
+  if (typeof actualWeightKg !== "number") {
+    throw new AppError("Item has no recorded actual weight", 400);
+  }
+
+  const sumWeight = input.recyclableWeightKg + input.nonRecyclableWeightKg;
+  if (Math.abs(sumWeight - actualWeightKg) > 0.001) {
+    throw new AppError(
+      `Recyclable (${input.recyclableWeightKg} kg) + Non-recyclable (${input.nonRecyclableWeightKg} kg) must equal actual weight (${actualWeightKg} kg)`,
+      400,
+    );
+  }
+
+  let resolvedCenterId: mongoose.Types.ObjectId | null = null;
+  if (input.recyclingCenterId && input.recyclingCenterId.trim()) {
+    if (!mongoose.Types.ObjectId.isValid(input.recyclingCenterId)) {
+      throw new AppError("Invalid recycling center ID", 400);
+    }
+
+    const center = await RecyclingCenter.findOne({
+      _id: input.recyclingCenterId,
+      isActive: true,
+    });
+    if (!center) {
+      throw new AppError("Selected recycling center was not found or is inactive", 400);
+    }
+    resolvedCenterId = center._id;
+  }
+
+  item.recycling = {
+    recyclableWeightKg: input.recyclableWeightKg,
+    nonRecyclableWeightKg: input.nonRecyclableWeightKg,
+    recyclingCenterId: resolvedCenterId,
+    processingNotes: input.processingNotes?.trim() ?? "",
+    processingStatus: "PROCESSED",
+  };
+
+  request.markModified("items");
+  await request.save();
+
+  return loadEnrichedRequestById(request._id.toString());
+}
+
+export async function completeCollectionRequest(
+  user: AuthenticatedUser,
+  id: string,
+) {
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    throw new AppError("Invalid request ID", 400);
+  }
+
+  const request = await CollectionRequest.findById(id);
+  if (!request) {
+    throw new AppError("Collection request not found", 404);
+  }
+
+  if (request.operatorId !== user.id) {
+    throw new AppError("Forbidden: This request is not assigned to you", 403);
+  }
+
+  if (request.requestStatus !== "PAID") {
+    throw new AppError(
+      `Only PAID requests can be marked completed (current: ${request.requestStatus})`,
+      400,
+    );
+  }
+
+  const allProcessed = request.items.every(
+    (entry: { recycling?: { processingStatus?: string } }) =>
+      entry.recycling?.processingStatus === "PROCESSED",
+  );
+
+  if (!allProcessed) {
+    throw new AppError(
+      "All waste items must be processed before marking the request as completed",
+      400,
+    );
+  }
+
+  request.requestStatus = "COMPLETED";
+  await request.save();
+
+  const db = getDb();
+  const admins = await db
+    .collection<BetterAuthUserDoc>("user")
+    .find({ role: "ADMIN", isActive: { $ne: false } })
+    .toArray();
+
+  await Promise.all([
+    createNotification({
+      userId: request.customerId,
+      title: "Recycling Completed",
+      message: `Your pickup request ${request.requestNumber} has been fully sorted and processed.`,
+      type: "RECYCLING",
+      requestId: request._id,
+    }),
+    ...admins.map((admin) =>
+      createNotification({
+        userId: resolveUserId(admin),
+        title: "Request Completed",
+        message: `Request ${request.requestNumber} has been processed and completed.`,
+        type: "RECYCLING",
+        requestId: request._id,
+      }),
+    ),
+  ]);
 
   return loadEnrichedRequestById(request._id.toString());
 }

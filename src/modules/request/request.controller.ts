@@ -6,10 +6,12 @@ import {
   approveCollectionRequest,
   cancelCollectionRequest,
   collectCollectionRequest,
+  completeCollectionRequest,
   createCollectionRequest,
   getCollectionRequestById,
   listCollectionRequests,
   reassignCollectionRequest,
+  recordItemRecycling,
   rejectCollectionRequest,
   scheduleCollectionRequest,
 } from "./request.service.js";
@@ -79,6 +81,20 @@ const collectRequestSchema = z.object({
     .union([z.url("Enter a valid proof image URL"), z.literal("")])
     .optional(),
   collectionNotes: z.string().trim().max(1000).optional(),
+});
+
+const recordRecyclingSchema = z.object({
+  itemCategoryId: z.string().trim().min(1, "Item category ID is required"),
+  recyclableWeightKg: z
+    .number()
+    .finite("Enter a valid recyclable weight")
+    .min(0, "Recyclable weight must be 0 or greater"),
+  nonRecyclableWeightKg: z
+    .number()
+    .finite("Enter a valid non-recyclable weight")
+    .min(0, "Non-recyclable weight must be 0 or greater"),
+  recyclingCenterId: z.string().trim().optional(),
+  processingNotes: z.string().trim().max(1000).optional(),
 });
 
 function getParamId(req: Request): string {
@@ -297,6 +313,53 @@ export async function collectRequest(
     res.status(200).json({
       success: true,
       message: "Collection recorded and final fee calculated",
+      data: updated,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function recordRecycling(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    if (!req.user) {
+      throw new AppError("Unauthorized", 401);
+    }
+
+    const id = getParamId(req);
+    const parsed = recordRecyclingSchema.parse(req.body);
+    const updated = await recordItemRecycling(req.user, id, parsed);
+
+    res.status(200).json({
+      success: true,
+      message: "Recycling record saved and marked PROCESSED",
+      data: updated,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function completeRequest(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    if (!req.user) {
+      throw new AppError("Unauthorized", 401);
+    }
+
+    const id = getParamId(req);
+    const updated = await completeCollectionRequest(req.user, id);
+
+    res.status(200).json({
+      success: true,
+      message: "Request marked as completed",
       data: updated,
     });
   } catch (error) {

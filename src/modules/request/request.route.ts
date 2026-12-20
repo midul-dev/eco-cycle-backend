@@ -4,10 +4,12 @@ import {
   approveRequest,
   cancelRequest,
   collectRequest,
+  completeRequest,
   createRequest,
   getRequestById,
   getRequests,
   reassignRequest,
+  recordRecycling,
   rejectRequest,
   scheduleRequest,
 } from "./request.controller.js";
@@ -25,5 +27,7 @@ router.patch("/:id/reject", requireRole("ADMIN"), rejectRequest);
 router.patch("/:id/reassign", requireRole("ADMIN"), reassignRequest);
 router.patch("/:id/schedule", requireRole("OPERATOR"), scheduleRequest);
 router.patch("/:id/collect", requireRole("OPERATOR"), collectRequest);
+router.patch("/:id/recycling", requireRole("OPERATOR"), recordRecycling);
+router.patch("/:id/complete", requireRole("OPERATOR"), completeRequest);
 
 export default router;

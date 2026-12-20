@@ -13,6 +13,8 @@ import requestRoutes from "./modules/request/request.route.js";
 import notificationRoutes from "./modules/notification/notification.route.js";
 import paymentRoutes from "./modules/payment/payment.route.js";
 import { handleStripeWebhook } from "./modules/payment/payment.controller.js";
+import analyticsRoutes from "./modules/analytics/analytics.route.js";
+import aiRoutes from "./modules/ai/ai.route.js";
 
 const app = express();
 
@@ -57,6 +59,8 @@ app.use("/api/v1/profile", profileRoutes);
 app.use("/api/v1/requests", requestRoutes);
 app.use("/api/v1/notifications", notificationRoutes);
 app.use("/api/v1/payments", paymentRoutes);
+app.use("/api/v1/analytics", analyticsRoutes);
+app.use("/api/v1/ai", aiRoutes);
 
 app.use((_req: Request, res: Response) => {
   res.status(404).json({
