@@ -1,4 +1,4 @@
-import express, { type Request, type Response } from "express";
+import express, { type NextFunction, type Request, type Response } from "express";
 import cors from "cors";
 import { env } from "./config/env.js";
 import { verifyJWT } from "./middlewares/auth.middleware.js";
@@ -15,6 +15,7 @@ import paymentRoutes from "./modules/payment/payment.route.js";
 import { handleStripeWebhook } from "./modules/payment/payment.controller.js";
 import analyticsRoutes from "./modules/analytics/analytics.route.js";
 import aiRoutes from "./modules/ai/ai.route.js";
+import { connectDB } from "./config/db.js";
 
 const app = express();
 
@@ -24,6 +25,20 @@ app.use(
     credentials: true,
   }),
 );
+
+// Ensure MongoDB is connected on serverless invocations (Vercel skips server.ts)
+app.use(async (req: Request, _res: Response, next: NextFunction) => {
+  if (req.path === "/api/v1/health") {
+    next();
+    return;
+  }
+  try {
+    await connectDB();
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
 
 // Stripe webhook MUST receive raw JSON body before express.json()
 app.post(
