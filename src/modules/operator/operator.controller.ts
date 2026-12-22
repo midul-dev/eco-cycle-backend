@@ -13,8 +13,22 @@ interface BetterAuthUserDoc {
   image?: string | null;
   role: string;
   isActive?: boolean;
+  serviceAreaId?: mongoose.Types.ObjectId | string | null;
   createdAt?: Date;
   updatedAt?: Date;
+}
+
+interface ServiceAreaSummary {
+  _id: string;
+  name: string;
+  city: string;
+}
+
+interface ServiceAreaDoc {
+  _id: mongoose.Types.ObjectId;
+  name: string;
+  city: string;
+  isActive?: boolean;
 }
 
 const createOperatorSchema = z.object({
@@ -22,12 +36,14 @@ const createOperatorSchema = z.object({
   email: z.email("Enter a valid email address").transform((val) => val.toLowerCase()),
   phone: z.string().trim().min(7, "Enter a valid phone number"),
   password: z.string().min(8, "Temporary password must be at least 8 characters"),
+  serviceAreaId: z.string().trim().optional().nullable(),
 });
 
 const updateOperatorSchema = z.object({
   name: z.string().trim().min(2, "Full name must be at least 2 characters").optional(),
   phone: z.string().trim().min(7, "Enter a valid phone number").optional(),
   isActive: z.boolean().optional(),
+  serviceAreaId: z.string().trim().optional().nullable(),
 });
 
 function getDb() {
@@ -48,8 +64,43 @@ function buildUserFilter(id: string): Record<string, unknown> {
   return { role: "OPERATOR", id };
 }
 
-function mapOperator(doc: BetterAuthUserDoc, assignedRequestCount: number) {
+async function resolveServiceAreaInput(
+  db: NonNullable<typeof mongoose.connection.db>,
+  rawAreaId: string | null | undefined,
+  existingAreaId?: string | null,
+): Promise<{ serviceAreaId: mongoose.Types.ObjectId | null; serviceArea: ServiceAreaSummary | null }> {
+  if (!rawAreaId) {
+    return { serviceAreaId: null, serviceArea: null };
+  }
+  if (!mongoose.Types.ObjectId.isValid(rawAreaId)) {
+    throw new AppError("Invalid service area ID", 400);
+  }
+  const objectId = new mongoose.Types.ObjectId(rawAreaId);
+  const area = await db.collection<ServiceAreaDoc>("service_areas").findOne({ _id: objectId });
+  if (!area) {
+    throw new AppError("Selected service area not found", 404);
+  }
+  if (area.isActive === false && rawAreaId !== existingAreaId) {
+    throw new AppError("Selected service area is inactive", 400);
+  }
+  return {
+    serviceAreaId: objectId,
+    serviceArea: { _id: area._id.toString(), name: area.name, city: area.city },
+  };
+}
+
+function getServiceAreaIdString(value: BetterAuthUserDoc["serviceAreaId"]): string | null {
+  if (!value) return null;
+  return typeof value === "string" ? value : value.toString();
+}
+
+function mapOperator(
+  doc: BetterAuthUserDoc,
+  assignedRequestCount: number,
+  serviceArea: ServiceAreaSummary | null = null,
+) {
   const id = typeof doc.id === "string" && doc.id ? doc.id : doc._id.toString();
+  const serviceAreaId = serviceArea ? serviceArea._id : getServiceAreaIdString(doc.serviceAreaId);
   return {
     id,
     name: doc.name,
@@ -58,6 +109,8 @@ function mapOperator(doc: BetterAuthUserDoc, assignedRequestCount: number) {
     image: doc.image ?? null,
     role: doc.role,
     isActive: doc.isActive ?? true,
+    serviceAreaId,
+    serviceArea,
     assignedRequestCount,
     createdAt: doc.createdAt ?? null,
     updatedAt: doc.updatedAt ?? null,
@@ -88,9 +141,33 @@ export async function getOperators(_req: Request, res: Response, next: NextFunct
       }
     }
 
+    const areaObjectIds: mongoose.Types.ObjectId[] = [];
+    for (const op of operators) {
+      const areaIdStr = getServiceAreaIdString(op.serviceAreaId);
+      if (areaIdStr && mongoose.Types.ObjectId.isValid(areaIdStr)) {
+        areaObjectIds.push(new mongoose.Types.ObjectId(areaIdStr));
+      }
+    }
+
+    const areaMap = new Map<string, ServiceAreaSummary>();
+    if (areaObjectIds.length > 0) {
+      const areas = await db
+        .collection<ServiceAreaDoc>("service_areas")
+        .find({ _id: { $in: areaObjectIds } })
+        .toArray();
+      for (const area of areas) {
+        areaMap.set(area._id.toString(), {
+          _id: area._id.toString(),
+          name: area.name,
+          city: area.city,
+        });
+      }
+    }
+
     const data = operators.map((op) => {
       const id = typeof op.id === "string" && op.id ? op.id : op._id.toString();
-      return mapOperator(op, countMap.get(id) ?? 0);
+      const areaIdStr = getServiceAreaIdString(op.serviceAreaId);
+      return mapOperator(op, countMap.get(id) ?? 0, areaIdStr ? (areaMap.get(areaIdStr) ?? null) : null);
     });
 
     res.status(200).json({
@@ -113,6 +190,8 @@ export async function createOperator(req: Request, res: Response, next: NextFunc
     if (existing) {
       throw new AppError("A user with this email already exists", 409);
     }
+
+    const { serviceAreaId, serviceArea } = await resolveServiceAreaInput(db, parsed.serviceAreaId);
 
     const signupRes = await fetch(`${env.BETTER_AUTH_URL}/api/auth/sign-up/email`, {
       method: "POST",
@@ -146,6 +225,7 @@ export async function createOperator(req: Request, res: Response, next: NextFunc
           role: "OPERATOR",
           phone: parsed.phone,
           isActive: true,
+          serviceAreaId,
           updatedAt: new Date(),
         },
       },
@@ -163,7 +243,7 @@ export async function createOperator(req: Request, res: Response, next: NextFunc
     res.status(201).json({
       success: true,
       message: "Operator created successfully",
-      data: mapOperator(created, 0),
+      data: mapOperator(created, 0, serviceArea),
     });
   } catch (error) {
     next(error);
@@ -193,12 +273,32 @@ export async function updateOperator(req: Request, res: Response, next: NextFunc
     if (parsed.name !== undefined) updates.name = parsed.name;
     if (parsed.phone !== undefined) updates.phone = parsed.phone;
     if (parsed.isActive !== undefined) updates.isActive = parsed.isActive;
+    if (parsed.serviceAreaId !== undefined) {
+      const existingAreaId = getServiceAreaIdString(existing.serviceAreaId);
+      const resolvedArea = await resolveServiceAreaInput(db, parsed.serviceAreaId, existingAreaId);
+      updates.serviceAreaId = resolvedArea.serviceAreaId;
+    }
 
     await userCollection.updateOne({ _id: existing._id }, { $set: updates });
 
     const updated = await userCollection.findOne({ _id: existing._id });
     if (!updated) {
       throw new AppError("Operator not found after update", 404);
+    }
+
+    const updatedAreaId = getServiceAreaIdString(updated.serviceAreaId);
+    let updatedArea: ServiceAreaSummary | null = null;
+    if (updatedAreaId && mongoose.Types.ObjectId.isValid(updatedAreaId)) {
+      const areaDoc = await db
+        .collection<ServiceAreaDoc>("service_areas")
+        .findOne({ _id: new mongoose.Types.ObjectId(updatedAreaId) });
+      if (areaDoc) {
+        updatedArea = {
+          _id: areaDoc._id.toString(),
+          name: areaDoc.name,
+          city: areaDoc.city,
+        };
+      }
     }
 
     const resolvedId = typeof updated.id === "string" && updated.id ? updated.id : updated._id.toString();
@@ -215,7 +315,7 @@ export async function updateOperator(req: Request, res: Response, next: NextFunc
     res.status(200).json({
       success: true,
       message: "Operator updated successfully",
-      data: mapOperator(updated, assignedCount),
+      data: mapOperator(updated, assignedCount, updatedArea),
     });
   } catch (error) {
     next(error);
@@ -239,35 +339,47 @@ export async function deleteOperator(req: Request, res: Response, next: NextFunc
 
     const resolvedId =
       typeof existing.id === "string" && existing.id ? existing.id : existing._id.toString();
+    const idCandidates = Array.from(new Set([resolvedId, existing._id.toString()]));
 
     const assignedCount = await db
       .collection("collection_requests")
-      .countDocuments({ operatorId: resolvedId });
+      .countDocuments({ operatorId: { $in: idCandidates } });
+
+    const sessionUserFilter = {
+      $or: [
+        { userId: { $in: idCandidates } },
+        { userId: existing._id },
+      ],
+    };
 
     if (assignedCount > 0) {
       await userCollection.updateOne(
         { _id: existing._id },
         { $set: { isActive: false, updatedAt: new Date() } },
       );
-      await db.collection("session").deleteMany({
-        $or: [{ userId: resolvedId }, { userId: existing._id }],
-      });
+      await db.collection("session").deleteMany(sessionUserFilter);
 
       const deactivated = await userCollection.findOne({ _id: existing._id });
+      let areaSummary: ServiceAreaSummary | null = null;
+      const areaIdStr = deactivated ? getServiceAreaIdString(deactivated.serviceAreaId) : null;
+      if (areaIdStr && mongoose.Types.ObjectId.isValid(areaIdStr)) {
+        const areaDoc = await db
+          .collection<ServiceAreaDoc>("service_areas")
+          .findOne({ _id: new mongoose.Types.ObjectId(areaIdStr) });
+        if (areaDoc) {
+          areaSummary = { _id: areaDoc._id.toString(), name: areaDoc.name, city: areaDoc.city };
+        }
+      }
       res.status(200).json({
         success: true,
-        message: "Operator has assigned requests and was deactivated instead",
-        data: deactivated ? mapOperator(deactivated, assignedCount) : null,
+        message: "Operator has existing collection records and was deactivated instead",
+        data: deactivated ? mapOperator(deactivated, assignedCount, areaSummary) : null,
       });
       return;
     }
 
-    await db.collection("session").deleteMany({
-      $or: [{ userId: resolvedId }, { userId: existing._id }],
-    });
-    await db.collection("account").deleteMany({
-      $or: [{ userId: resolvedId }, { userId: existing._id }],
-    });
+    await db.collection("session").deleteMany(sessionUserFilter);
+    await db.collection("account").deleteMany(sessionUserFilter);
     await userCollection.deleteOne({ _id: existing._id });
 
     res.status(200).json({
