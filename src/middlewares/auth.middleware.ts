@@ -77,7 +77,16 @@ export async function verifyJWT(req: Request, res: Response, next: NextFunction)
         .collection<{ isActive?: boolean }>("user")
         .findOne(userFilter, { projection: { isActive: 1 } });
 
-      if (dbUser && dbUser.isActive === false) {
+      if (!dbUser) {
+        res.status(401).json({
+          success: false,
+          message: "Unauthorized: Account no longer exists",
+          data: null,
+        });
+        return;
+      }
+
+      if (dbUser.isActive === false) {
         res.status(403).json({
           success: false,
           message: "Forbidden: Account is deactivated",
@@ -90,7 +99,7 @@ export async function verifyJWT(req: Request, res: Response, next: NextFunction)
     req.user = { id, email, role };
     next();
   } catch (error) {
-    console.error("JWT verification failed:", error);
+    console.error("JWT verification failed:", error instanceof Error ? error.message : "unknown");
     res.status(401).json({
       success: false,
       message: "Unauthorized: Invalid or expired token",

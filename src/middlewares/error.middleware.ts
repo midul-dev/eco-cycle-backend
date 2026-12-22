@@ -47,6 +47,19 @@ export const errorMiddleware: ErrorRequestHandler = (err: unknown, _req, res, _n
     return;
   }
 
+  if (err instanceof mongoose.Error.ValidationError) {
+    const fieldErrors: Record<string, string> = {};
+    for (const [field, detail] of Object.entries(err.errors)) {
+      fieldErrors[field] = detail.message;
+    }
+    res.status(400).json({
+      success: false,
+      message: "Validation error",
+      data: fieldErrors,
+    });
+    return;
+  }
+
   if (err instanceof mongoose.Error.CastError) {
     res.status(400).json({
       success: false,

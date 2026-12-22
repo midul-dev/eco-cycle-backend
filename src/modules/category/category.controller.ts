@@ -9,7 +9,7 @@ const createCategorySchema = z.object({
   description: z.string().trim().min(5, "Description must be at least 5 characters"),
   examples: z.array(z.string().trim().min(1)).default([]),
   image: z.url("A valid image URL is required"),
-  pricePerKg: z.coerce.number().min(0, "Price per kg must be 0 or greater"),
+  pricePerKg: z.coerce.number().finite("Enter a valid price").min(0, "Price per kg must be 0 or greater"),
   isActive: z.boolean().default(true),
 });
 
@@ -18,7 +18,7 @@ const updateCategorySchema = z.object({
   description: z.string().trim().min(5, "Description must be at least 5 characters").optional(),
   examples: z.array(z.string().trim().min(1)).optional(),
   image: z.url("A valid image URL is required").optional(),
-  pricePerKg: z.coerce.number().min(0, "Price per kg must be 0 or greater").optional(),
+  pricePerKg: z.coerce.number().finite("Enter a valid price").min(0, "Price per kg must be 0 or greater").optional(),
   isActive: z.boolean().optional(),
 });
 

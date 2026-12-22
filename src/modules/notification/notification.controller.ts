@@ -12,14 +12,19 @@ export interface CreateNotificationInput {
 }
 
 export async function createNotification(input: CreateNotificationInput) {
-  return Notification.create({
-    userId: input.userId,
-    title: input.title,
-    message: input.message,
-    type: input.type,
-    requestId: input.requestId ?? null,
-    isRead: false,
-  });
+  try {
+    return await Notification.create({
+      userId: input.userId,
+      title: input.title,
+      message: input.message,
+      type: input.type,
+      requestId: input.requestId ?? null,
+      isRead: false,
+    });
+  } catch (error) {
+    console.error("Failed to create notification:", error instanceof Error ? error.message : error);
+    return null;
+  }
 }
 
 export async function getMyNotifications(

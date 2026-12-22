@@ -198,21 +198,42 @@ export async function markSessionPaymentFailed(
   if (paymentIntentId) query.push({ stripePaymentIntentId: paymentIntentId });
   if (query.length === 0) return;
 
-  const payment = await Payment.findOne({ $or: query });
+  let payment = await Payment.findOne({ $or: query });
+
+  // Checkout sessions do not carry a payment_intent ID at creation time.
+  // Fall back to resolving the session from Stripe when payment_intent.payment_failed fires.
+  if (!payment && paymentIntentId) {
+    try {
+      const sessions = await stripe.checkout.sessions.list({
+        payment_intent: paymentIntentId,
+        limit: 1,
+      });
+      const matchedSessionId = sessions.data[0]?.id;
+      if (matchedSessionId) {
+        payment = await Payment.findOne({ stripeSessionId: matchedSessionId });
+      }
+    } catch (error) {
+      console.error("Failed to resolve Checkout session for failed PaymentIntent:", error);
+    }
+  }
+
   if (!payment || payment.status === "PAID") {
     return;
   }
 
   payment.status = "FAILED";
+  if (paymentIntentId && !payment.stripePaymentIntentId) {
+    payment.stripePaymentIntentId = paymentIntentId;
+  }
   await payment.save();
 
   const request = await CollectionRequest.findById(payment.requestId);
-  if (request && request.paymentStatus !== "PAID") {
+  if (
+    request &&
+    request.paymentStatus !== "PAID" &&
+    request.requestStatus === "AWAITING_PAYMENT"
+  ) {
     request.paymentStatus = "FAILED";
-    // Keep requestStatus as AWAITING_PAYMENT so the customer can retry
-    if (request.requestStatus !== "AWAITING_PAYMENT") {
-      request.requestStatus = "AWAITING_PAYMENT";
-    }
     await request.save();
   }
 }

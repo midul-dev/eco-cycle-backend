@@ -26,25 +26,35 @@ Strict truthfulness rules:
 - Keep answers clear, well-structured, and concise.`;
 
 const ai = new GoogleGenAI({ apiKey: env.GEMINI_API_KEY });
+const GEMINI_TIMEOUT_MS = 15_000;
 
 export async function chatWithEcoAssistant(
   req: Request,
   res: Response,
   next: NextFunction,
 ): Promise<void> {
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
   try {
     const parsed = chatRequestSchema.parse(req.body);
 
-    const response = await ai.models.generateContent({
-      model: "gemini-3.5-flash-lite",
-      contents: parsed.messages.map((message) => ({
-        role: message.role,
-        parts: [{ text: message.text }],
-      })),
-      config: {
-        systemInstruction: SYSTEM_INSTRUCTION,
-      },
-    });
+    const response = await Promise.race([
+      ai.models.generateContent({
+        model: "gemini-3.5-flash-lite",
+        contents: parsed.messages.map((message) => ({
+          role: message.role,
+          parts: [{ text: message.text }],
+        })),
+        config: {
+          systemInstruction: SYSTEM_INSTRUCTION,
+        },
+      }),
+      new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(
+          () => reject(new Error("Gemini request timed out")),
+          GEMINI_TIMEOUT_MS,
+        );
+      }),
+    ]);
 
     const reply = response.text?.trim();
     if (!reply) {
@@ -62,11 +72,13 @@ export async function chatWithEcoAssistant(
       return;
     }
 
-    console.error("Gemini AI error:", error);
+    console.error("Gemini AI error:", error instanceof Error ? error.message : error);
     res.status(502).json({
       success: false,
       message: "Recycling assistant is temporarily unavailable. Please try again shortly.",
       data: null,
     });
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
   }
 }
